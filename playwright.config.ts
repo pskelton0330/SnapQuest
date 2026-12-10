@@ -17,7 +17,7 @@ export default defineConfig({
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     { name: 'mobile-chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
-    { name: 'mobile-webkit', use: { ...devices['iPhone 13'] } },
+    { name: 'mobile-webkit', use: { ...devices['iPhone 16 Pro'] } },
   ],
   webServer: {
     command: `npm run build && npm run preview -- --host 127.0.0.1 --port ${previewPort} --strictPort`,
