@@ -2565,3 +2565,154 @@ test('home has no automated WCAG 2.1 A/AA violations', async ({ page }) => {
   const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
   expect(results.violations, JSON.stringify(results.violations.map(({ id, impact, help }) => ({ id, impact, help })), null, 2)).toEqual([])
 })
+
+async function expectPhoneContentFits(page: import('@playwright/test').Page, screen: string) {
+  const issues = await page.evaluate(() => {
+    const viewport = document.documentElement.clientWidth
+    const visible = [...document.querySelectorAll<HTMLElement>('button, summary, input, select, textarea, h1, h2, h3, p, label')]
+      .filter(element => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden' && !element.closest('.sr-only') && !(element instanceof HTMLInputElement && element.type === 'file'))
+    return {
+      viewport,
+      content: document.documentElement.scrollWidth,
+      clipped: visible.filter(element => {
+        const bounds = element.getBoundingClientRect()
+        return bounds.left < -1 || bounds.right > viewport + 1 || (element.tagName === 'BUTTON' && (element.scrollWidth > element.clientWidth + 2 || element.scrollHeight > element.clientHeight + 2))
+      }).map(element => ({ tag: element.tagName, text: element.textContent?.slice(0, 65), className: element.className })),
+      zoomingFields: visible.filter(element => element.matches('input:not([type="checkbox"]):not([type="radio"]), select, textarea') && parseFloat(getComputedStyle(element).fontSize) < 16).map(element => element.getAttribute('aria-label') || element.id || element.className || element.tagName),
+    }
+  })
+  expect(issues.content, `${screen}: page width`).toBeLessThanOrEqual(issues.viewport)
+  expect(issues.clipped, `${screen}: clipped content`).toEqual([])
+  expect(issues.zoomingFields, `${screen}: fields that trigger iOS focus zoom`).toEqual([])
+}
+
+test('phone home and sign-in fields fit without triggering Safari focus zoom', async ({ page }) => {
+  for (const width of [320, 402, 874]) {
+    await page.setViewportSize({ width, height: width > 600 ? 402 : 681 })
+    await page.goto(`/?phone-layout=${width}#/`)
+    await expect(page.getByRole('button', { name: /Organizer Login/ })).toBeVisible()
+    await expectPhoneContentFits(page, `Home ${width}`)
+    await page.getByRole('button', { name: /Organizer Login/ }).click()
+    await page.getByLabel('Email address').focus()
+    await expectPhoneContentFits(page, `Sign in ${width}`)
+  }
+})
+
+test('phone organizer screens keep content and editor actions clear of the safe-area navigation', async ({ page }, testInfo) => {
+  organizerLobbyMode = true
+  organizerHuntLibraryMode = true
+  await page.setViewportSize({ width: 402, height: 681 })
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+    // Headless browsers do not expose a physical iPhone's home-indicator inset.
+    document.documentElement.style.setProperty('--sq-safe-bottom', '34px')
+  }))
+  await page.route('**/rest/v1/hunt_creator_profiles?**', route => route.fulfill({ json: { display_name: 'AlexandriaMontgomeryWithAnUnbrokenFamilyName' } }))
+  await restoreOrganizerSession(page)
+  await page.goto('/#/')
+  await expect(page.getByRole('heading', { name: 'My Hunts' })).toBeVisible()
+  for (const width of [320, 402, 874]) {
+    await page.setViewportSize({ width, height: width > 600 ? 402 : 681 })
+    await expectPhoneContentFits(page, `My Hunts ${width}`)
+    if (width > 760) continue
+    const nav = await page.locator('.workspace-sidebar').boundingBox()
+    for (const link of await page.locator('.workspace-sidebar>.side-link').all()) {
+      const bounds = await link.boundingBox()
+      expect(bounds!.y).toBeGreaterThanOrEqual(nav!.y)
+      expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(nav!.y + nav!.height - 34)
+    }
+  }
+  await page.setViewportSize({ width: 402, height: 681 })
+  await page.getByRole('button', { name: 'Create a Hunt' }).click()
+  await page.getByLabel('Venue name').fill('Town Park')
+  await page.getByText('Paste a challenge list', { exact: true }).click()
+  await page.getByLabel('Challenge list').fill('First challenge\nSecond challenge')
+  await page.getByRole('button', { name: 'Import and edit challenges' }).click()
+  for (const width of [320, 402]) {
+    await page.setViewportSize({ width, height: 681 })
+    await expectPhoneContentFits(page, `Editor ${width}`)
+    const save = page.getByRole('button', { name: 'Save draft hunt' })
+    await save.scrollIntoViewIfNeeded()
+    const bounds = await save.boundingBox()
+    const nav = await page.locator('.workspace-sidebar').boundingBox()
+    expect(bounds!.y + bounds!.height, 'Save remains above the fixed navigation').toBeLessThanOrEqual(nav!.y + 1)
+    await save.click({ trial: true })
+    const title = page.getByLabel('What should they find?').first()
+    expect((await title.boundingBox())!.width, 'Challenge fields retain useful editing space').toBeGreaterThan(120)
+  }
+  await page.screenshot({ path: testInfo.outputPath('iphone-editor.png'), fullPage: true, scale: 'css' })
+  await page.goto('/?phone-layout=library#/')
+  await page.getByRole('button', { name: 'Browse Hunt Library' }).click()
+  await expect(page.getByRole('heading', { name: 'Hunt Library' })).toBeVisible()
+  await expectPhoneContentFits(page, 'Hunt Library')
+  await page.getByRole('button', { name: 'Preview complete hunt' }).click()
+  await expect(page.getByRole('heading', { name: 'Christmas Lights Hunt' })).toBeVisible()
+  await expectPhoneContentFits(page, 'Hunt preview')
+  await page.locator('.workspace-sidebar').getByRole('button', { name: 'My hunts', exact: true }).click()
+  await page.getByRole('button', { name: 'Open lobby' }).click()
+  await expect(page.getByRole('heading', { name: 'Ready to start?' })).toBeVisible()
+  await expectPhoneContentFits(page, 'Organizer lobby')
+  await page.locator('.account-menu summary').click()
+  await expectPhoneContentFits(page, 'Account menu')
+  await page.getByRole('button', { name: 'Account settings' }).click()
+  await expect(page.getByRole('heading', { name: 'Account settings' })).toBeVisible()
+  await expectPhoneContentFits(page, 'Account settings')
+  await page.screenshot({ path: testInfo.outputPath('iphone-account.png'), fullPage: true, scale: 'css' })
+  organizerLobbyMode = false
+  organizerReviewMode = true
+  await page.goto('/?phone-layout=review#/')
+  await page.getByRole('button', { name: 'Review photos' }).click()
+  await expect(page.getByRole('heading', { name: 'Spring Photo Hunt' })).toBeVisible()
+  await expectPhoneContentFits(page, 'Organizer review')
+  organizerReviewStatus = 'completed'
+  await page.goto('/?phone-layout=results#/')
+  await page.getByRole('button', { name: 'View results' }).click()
+  await expect(page.getByRole('heading', { name: 'Spring Photo Hunt' })).toBeVisible()
+  await expectPhoneContentFits(page, 'Organizer results')
+})
+
+for (const state of ['waiting', 'active', 'review', 'completed'] as const) {
+  test(`phone player ${state} screen fits long team names and readable form controls`, async ({ page }, testInfo) => {
+    participantRuntimeState = state
+    participantTeamName = 'TheExtraordinaryMontgomeryFamilyAdventureTeam'
+    await page.setViewportSize({ width: 402, height: 681 })
+    await page.goto(`/#/join/${'a'.repeat(64)}`)
+    await page.getByLabel('What should your team call you?').fill('Taylor')
+    await page.getByRole('button', { name: 'Join the hunt' }).click()
+    await expect(page.locator('.participant-game-heading')).toBeVisible()
+    if (state === 'waiting') await page.locator('.waiting-team-details>summary').click()
+    const chat = page.locator('.participant-chat-disclosure>summary')
+    if (await chat.isVisible()) await chat.click()
+    for (const width of [320, 402, 874]) {
+      await page.setViewportSize({ width, height: width > 600 ? 402 : 681 })
+      await expectPhoneContentFits(page, `Player ${state} ${width}`)
+    }
+    await page.setViewportSize({ width: 402, height: 681 })
+    await page.screenshot({ path: testInfo.outputPath(`iphone-player-${state}.png`), fullPage: true, scale: 'css' })
+  })
+}
+
+test('phone system-admin lists and confirmation dialog remain inside the screen', async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 681 })
+  const game = { id: '33333333-3333-4333-8333-333333333333', title: 'TheMontgomeryFamilyChristmasLightsScavengerHunt', venue: 'Town Park', status: 'completed', owner: 'organizer@example.test', createdAt: '2026-11-01T12:00:00Z' }
+  await page.route('**/functions/v1/system-admin', async route => {
+    const { action } = route.request().postDataJSON() as { action: string }
+    expect(['check', 'snapshot'], 'Layout checks only read synthetic admin data').toContain(action)
+    await route.fulfill({ json: action === 'check' ? { isAdmin: true } : { accounts: [], templates: [], games: [game], totalAccounts: 0, totalTemplates: 0, totalGames: 1 } })
+  })
+  await restoreOrganizerSession(page)
+  await page.goto('/#/system-admin')
+  await expect(page.getByRole('heading', { name: 'Manage SnapQuest' })).toBeVisible()
+  for (const width of [320, 402]) {
+    await page.setViewportSize({ width, height: 681 })
+    await expectPhoneContentFits(page, `System admin ${width}`)
+  }
+  await page.getByRole('tab', { name: /Games/ }).click()
+  await page.getByRole('button', { name: 'Delete game' }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expectPhoneContentFits(page, 'Admin confirmation')
+  await page.setViewportSize({ width: 874, height: 402 })
+  const cancel = page.getByRole('dialog').locator('form').getByRole('button', { name: 'Cancel', exact: true })
+  await cancel.scrollIntoViewIfNeeded()
+  await cancel.click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
